@@ -392,6 +392,238 @@ async function startServer() {
     }
   });
 
+  // Helper: rewrite relative/absolute URLs inside an HLS (.m3u8) manifest to route through /api/proxy-stream
+  const rewriteHlsManifest = (manifestText: string, baseUrl: URL): string => {
+    const toProxy = (rawRef: string): string => {
+      try {
+        const resolved = new URL(rawRef.trim(), baseUrl);
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+          return rawRef;
+        }
+        return `/api/proxy-stream?url=${encodeURIComponent(resolved.toString())}`;
+      } catch {
+        return rawRef;
+      }
+    };
+
+    return manifestText
+      .split(/\r?\n/)
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+
+        if (trimmed.startsWith('#')) {
+          // Rewrite URI="..." attributes inside tags like #EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP, #EXT-X-I-FRAME-STREAM-INF
+          if (trimmed.includes('URI="')) {
+            return line.replace(/URI="([^"]+)"/g, (_match, uriVal: string) => {
+              return `URI="${toProxy(uriVal)}"`;
+            });
+          }
+          return line;
+        }
+
+        return toProxy(trimmed);
+      })
+      .join('\n');
+  };
+
+  // Helper: ensure proxied binary/media responses never serve active HTML/SVG/JS MIME types on our origin
+  const sanitizeMediaContentType = (rawType: string | null): string => {
+    const mime = (rawType || '').split(';')[0].trim().toLowerCase();
+    if (
+      mime === 'application/vnd.apple.mpegurl' ||
+      mime === 'application/x-mpegurl' ||
+      mime === 'audio/mpegurl' ||
+      mime === 'audio/x-mpegurl' ||
+      mime === 'text/vtt' ||
+      mime === 'application/mp4' ||
+      mime === 'application/octet-stream' ||
+      mime === 'binary/octet-stream' ||
+      mime.startsWith('video/') ||
+      mime.startsWith('audio/')
+    ) {
+      return mime;
+    }
+    return 'application/octet-stream';
+  };
+
+  // SSRF-protected HLS stream & media segment relay proxy for streams blocked by CORS or Mixed Content
+  app.get('/api/proxy-stream', async (req, res) => {
+    const targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!targetUrl) {
+      res.status(400).json({ error: 'Missing required "url" query parameter.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const onClientClose = () => controller.abort();
+    req.on('close', onClientClose);
+
+    try {
+      let currentUrl = await validateSafeExternalUrl(targetUrl);
+      const maxRedirects = 5;
+      let response: Response | null = null;
+
+      const forwardHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'application/vnd.apple.mpegurl, application/x-mpegurl, video/*, audio/*, */*',
+      };
+      if (typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/i.test(req.headers.range.trim())) {
+        forwardHeaders.Range = req.headers.range.trim();
+      }
+
+      for (let i = 0; i <= maxRedirects; i++) {
+        const fetchRes = await fetch(currentUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: forwardHeaders,
+        });
+
+        if (fetchRes.status >= 300 && fetchRes.status < 400) {
+          const location = fetchRes.headers.get('location');
+          if (fetchRes.body) {
+            await fetchRes.body.cancel().catch(() => {});
+          }
+          if (!location) {
+            throw new Error('Redirect response missing Location header.');
+          }
+          if (i === maxRedirects) {
+            throw new Error('Too many redirects while loading stream.');
+          }
+          const nextUrlStr = new URL(location, currentUrl).toString();
+          currentUrl = await validateSafeExternalUrl(nextUrlStr);
+          continue;
+        }
+
+        response = fetchRes;
+        break;
+      }
+
+      if (!response || (!response.ok && response.status !== 206)) {
+        if (response?.body) {
+          await response.body.cancel().catch(() => {});
+        }
+        if (!res.headersSent) {
+          res.status(response ? response.status : 502).json({
+            error: `Upstream stream returned HTTP ${response ? response.status : 'error'}.`,
+          });
+        }
+        return;
+      }
+
+      const contentTypeHeader = (response.headers.get('content-type') || '').toLowerCase();
+      const lowerPath = currentUrl.pathname.toLowerCase();
+      const declaredManifest =
+        contentTypeHeader.includes('mpegurl') ||
+        contentTypeHeader.includes('m3u8') ||
+        lowerPath.endsWith('.m3u8') ||
+        lowerPath.endsWith('.m3u');
+
+      const reader = response.body?.getReader();
+      if (!reader) {
+        res.status(502).json({ error: 'Empty upstream stream body.' });
+        return;
+      }
+
+      const firstRead = await reader.read();
+      if (firstRead.done || !firstRead.value) {
+        res.status(502).json({ error: 'Upstream stream closed without data.' });
+        return;
+      }
+
+      const firstChunk = firstRead.value;
+      const headText = Buffer.from(firstChunk.subarray(0, 64))
+        .toString('utf-8')
+        .replace(/^\uFEFF/, '')
+        .trimStart();
+      const isManifest = declaredManifest || headText.startsWith('#EXTM3U');
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+
+      if (isManifest) {
+        const maxManifestBytes = 5 * 1024 * 1024;
+        const chunks: Uint8Array[] = [firstChunk];
+        let totalBytes = firstChunk.byteLength;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > maxManifestBytes) {
+              await reader.cancel();
+              if (!res.headersSent) {
+                res.status(413).json({ error: 'Stream manifest exceeds safety size limit.' });
+              }
+              return;
+            }
+            chunks.push(value);
+          }
+        }
+
+        const rawManifest = Buffer.concat(chunks).toString('utf-8');
+        const rewritten = rewriteHlsManifest(rawManifest, currentUrl);
+        res.status(200);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(rewritten);
+        return;
+      }
+
+      // Stream binary media segment (.ts, .m4s, .aac, .mp4, .vtt, key) directly to client
+      const maxSegmentBytes = 25 * 1024 * 1024;
+      res.status(response.status);
+      res.setHeader('Content-Type', sanitizeMediaContentType(response.headers.get('content-type')));
+      const contentLength = response.headers.get('content-length');
+      const contentRange = response.headers.get('content-range');
+      const acceptRanges = response.headers.get('accept-ranges');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      res.setHeader('Cache-Control', 'private, max-age=30');
+
+      let totalBytes = firstChunk.byteLength;
+      res.write(Buffer.from(firstChunk));
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxSegmentBytes) {
+            await reader.cancel();
+            break;
+          }
+          if (!res.writableEnded) {
+            res.write(Buffer.from(value));
+          } else {
+            await reader.cancel();
+            break;
+          }
+        }
+      }
+
+      if (!res.writableEnded) {
+        res.end();
+      }
+    } catch (err: unknown) {
+      if (!res.headersSent) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to proxy requested stream.';
+        res.status(400).json({ error: message });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      req.off('close', onClientClose);
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

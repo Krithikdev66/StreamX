@@ -79,6 +79,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const connectStartRef = useRef<number>(0);
   const networkRecoveryAttemptsRef = useRef<number>(0);
   const recoveryTimerRef = useRef<number | null>(null);
+  const volumeRef = useRef<number>(initialVolume);
+  const isMutedRef = useRef<boolean>(initialMuted);
+  const usingProxyRef = useRef<boolean>(false);
 
   const [connectionState, setConnectionState] = useState<ConnectionState>('idle');
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
@@ -94,6 +97,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const controlsTimeoutRef = useRef<number | null>(null);
   const [logoError, setLogoError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [streamTransport, setStreamTransport] = useState<'direct' | 'proxy'>('direct');
+  const [reconnectingHint, setReconnectingHint] = useState<string>(
+    'Reconnecting live stream...'
+  );
   const [isBrowserOffline, setIsBrowserOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
@@ -134,8 +141,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setLogoError(isLogoKnownBroken(channel?.logo));
   }, [channel?.id, channel?.logo]);
 
-  // Apply persisted volume/mute state to video element
+  // Apply persisted volume/mute state to video element without restarting stream
   useEffect(() => {
+    volumeRef.current = volume;
+    isMutedRef.current = isMuted;
     const video = videoRef.current;
     if (!video) return;
     video.volume = Math.max(0, Math.min(1, volume));
@@ -207,137 +216,165 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, []);
 
-  const initializeStream = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || !channel) return;
+  const loadStreamSource = useCallback(
+    (useProxy: boolean) => {
+      const video = videoRef.current;
+      if (!video || !channel) return;
 
-    cleanupHls();
-    setErrorDetails(null);
-    setConnectionState('connecting');
-    setQualityLevels([]);
-    setSelectedQualityIndex(-1);
-    setDetectedResolution('Detecting...');
-    setConnectionTimeMs(null);
-    setBufferHealthSec(0);
-    connectStartRef.current = Date.now();
-    networkRecoveryAttemptsRef.current = 0;
-
-    video.volume = Math.max(0, Math.min(1, volume));
-    video.muted = isMuted;
-
-    const streamUrl = channel.streamUrl.trim();
-    const lowerUrl = streamUrl.toLowerCase();
-
-    // Detect overtly unsupported protocols or non-browser formats
-    if (
-      lowerUrl.startsWith('rtmp://') ||
-      lowerUrl.startsWith('rtsp://') ||
-      lowerUrl.startsWith('udp://') ||
-      lowerUrl.startsWith('mms://')
-    ) {
-      setConnectionState('error');
-      setErrorDetails(
-        'Unsupported stream protocol (RTMP/RTSP/UDP). Browser playback requires HLS (.m3u8) or standard HTTP MP4/WebM streams.'
+      cleanupHls();
+      setErrorDetails(null);
+      setConnectionState(useProxy && usingProxyRef.current ? 'reconnecting' : 'connecting');
+      setReconnectingHint(
+        useProxy
+          ? 'Connecting via stream relay...'
+          : 'Reconnecting live stream...'
       );
-      return;
-    }
+      setQualityLevels([]);
+      setSelectedQualityIndex(-1);
+      setDetectedResolution('Detecting...');
+      setConnectionTimeMs(null);
+      setBufferHealthSec(0);
+      connectStartRef.current = Date.now();
+      networkRecoveryAttemptsRef.current = 0;
+      usingProxyRef.current = useProxy;
+      setStreamTransport(useProxy ? 'proxy' : 'direct');
 
-    const isLikelyHls =
-      lowerUrl.includes('.m3u8') ||
-      lowerUrl.includes('format=m3u8') ||
-      lowerUrl.includes('/hls/') ||
-      !lowerUrl.match(/\.(mp4|webm|ogg)(\?|$)/);
+      video.volume = Math.max(0, Math.min(1, volumeRef.current));
+      video.muted = isMutedRef.current;
 
-    if (isLikelyHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 60,
-        manifestLoadingTimeOut: 15000,
-        manifestLoadingMaxRetry: 3,
-        levelLoadingTimeOut: 15000,
-        fragLoadingTimeOut: 15000,
-        fragLoadingMaxRetry: 3,
-      });
+      const rawStreamUrl = channel.streamUrl.trim();
+      const lowerUrl = rawStreamUrl.toLowerCase();
 
-      hlsRef.current = hls;
-      hls.loadSource(streamUrl);
-      hls.attachMedia(video);
+      // Detect overtly unsupported protocols or non-browser formats
+      if (
+        lowerUrl.startsWith('rtmp://') ||
+        lowerUrl.startsWith('rtsp://') ||
+        lowerUrl.startsWith('udp://') ||
+        lowerUrl.startsWith('mms://')
+      ) {
+        setConnectionState('error');
+        setErrorDetails(
+          'Unsupported stream protocol (RTMP/RTSP/UDP). Browser playback requires HLS (.m3u8) or standard HTTP MP4/WebM streams.'
+        );
+        return;
+      }
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        setConnectionTimeMs(Date.now() - connectStartRef.current);
+      const effectiveUrl = useProxy
+        ? `/api/proxy-stream?url=${encodeURIComponent(rawStreamUrl)}`
+        : rawStreamUrl;
 
-        const options: QualityOption[] = [{ index: -1, label: 'Auto' }];
-        data.levels.forEach((lvl, idx) => {
-          const h = lvl.height;
-          const label = h ? `${h}p` : `Level ${idx + 1}`;
-          options.push({ index: idx, label, height: h });
+      const isLikelyHls =
+        lowerUrl.includes('.m3u8') ||
+        lowerUrl.includes('format=m3u8') ||
+        lowerUrl.includes('/hls/') ||
+        !lowerUrl.match(/\.(mp4|webm|ogg)(\?|$)/);
+
+      if (isLikelyHls && Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 60,
+          manifestLoadingTimeOut: 12000,
+          manifestLoadingMaxRetry: useProxy ? 2 : 1,
+          manifestLoadingRetryDelay: 600,
+          levelLoadingTimeOut: 12000,
+          levelLoadingMaxRetry: 2,
+          fragLoadingTimeOut: 15000,
+          fragLoadingMaxRetry: 2,
         });
-        setQualityLevels(options);
 
-        if (data.levels.length > 0 && data.levels[0].height) {
-          const lvl = data.levels[0];
-          setDetectedResolution(
-            lvl.width && lvl.height
-              ? `${lvl.width}×${lvl.height} (${lvl.height}p)`
-              : `${lvl.height}p`
-          );
-        }
+        hlsRef.current = hls;
+        hls.loadSource(effectiveUrl);
+        hls.attachMedia(video);
 
-        // Apply preferred quality setting if available
-        if (preferredQuality !== 'auto') {
-          const targetHeight = parseInt(preferredQuality.replace('p', ''), 10);
-          const matched = options.find((o) => o.height === targetHeight);
-          if (matched) {
-            hls.currentLevel = matched.index;
-            setSelectedQualityIndex(matched.index);
+        hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+          setConnectionTimeMs(Date.now() - connectStartRef.current);
+
+          const options: QualityOption[] = [{ index: -1, label: 'Auto' }];
+          data.levels.forEach((lvl, idx) => {
+            const h = lvl.height;
+            const label = h ? `${h}p` : `Level ${idx + 1}`;
+            options.push({ index: idx, label, height: h });
+          });
+          setQualityLevels(options);
+
+          if (data.levels.length > 0 && data.levels[0].height) {
+            const lvl = data.levels[0];
+            setDetectedResolution(
+              lvl.width && lvl.height
+                ? `${lvl.width}×${lvl.height} (${lvl.height}p)`
+                : `${lvl.height}p`
+            );
           }
-        }
 
-        if (autoplay) {
-          video
-            .play()
-            .then(() => {
-              setIsPlaying(true);
-              setConnectionState('playing');
-            })
-            .catch(() => {
-              setIsPlaying(false);
-              setConnectionState('paused');
-            });
-        } else {
-          setConnectionState('paused');
-        }
-      });
+          // Apply preferred quality setting if available
+          if (preferredQuality !== 'auto') {
+            const targetHeight = parseInt(preferredQuality.replace('p', ''), 10);
+            const matched = options.find((o) => o.height === targetHeight);
+            if (matched) {
+              hls.currentLevel = matched.index;
+              setSelectedQualityIndex(matched.index);
+            }
+          }
 
-      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
-        const level = hls.levels[data.level];
-        if (level && level.height) {
-          setDetectedResolution(
-            level.width && level.height
-              ? `${level.width}×${level.height} (${level.height}p)`
-              : `${level.height}p`
-          );
-        }
-      });
+          if (autoplay) {
+            video
+              .play()
+              .then(() => {
+                setIsPlaying(true);
+                setConnectionState('playing');
+              })
+              .catch(() => {
+                setIsPlaying(false);
+                setConnectionState('paused');
+              });
+          } else {
+            setConnectionState('paused');
+          }
+        });
 
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+          const level = hls.levels[data.level];
+          if (level && level.height) {
+            setDetectedResolution(
+              level.width && level.height
+                ? `${level.width}×${level.height} (${level.height}p)`
+                : `${level.height}p`
+            );
+          }
+        });
+
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
+
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
-              if (networkRecoveryAttemptsRef.current < 2) {
+              // If direct playback failed (most commonly CORS or cross-origin redirects),
+              // immediately switch to our server-side HLS relay proxy.
+              if (!usingProxyRef.current) {
+                usingProxyRef.current = true;
+                setConnectionState('reconnecting');
+                setReconnectingHint('Connecting via stream relay...');
+                recoveryTimerRef.current = window.setTimeout(() => {
+                  loadStreamSource(true);
+                }, 150);
+                return;
+              }
+
+              // Already in proxy mode: allow 1 automatic recovery attempt before reporting offline
+              if (networkRecoveryAttemptsRef.current < 1) {
                 networkRecoveryAttemptsRef.current += 1;
                 setConnectionState('reconnecting');
-                const delay = networkRecoveryAttemptsRef.current * 1200;
+                setReconnectingHint('Reconnecting live stream...');
                 recoveryTimerRef.current = window.setTimeout(() => {
                   if (hlsRef.current) {
                     hlsRef.current.startLoad();
                   }
-                }, delay);
+                }, 1200);
               } else {
                 setConnectionState('error');
                 setErrorDetails(
-                  'Network or CORS error while connecting to live stream. The stream may be offline or geo-restricted.'
+                  'Unable to reach this live broadcast. The channel stream may currently be offline or geo-restricted.'
                 );
                 cleanupHls();
                 if (autoplayNextOnError && hasNext && onNextChannel) {
@@ -348,7 +385,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
-              hls.recoverMediaError();
+              if (networkRecoveryAttemptsRef.current < 2) {
+                networkRecoveryAttemptsRef.current += 1;
+                hls.recoverMediaError();
+              } else {
+                setConnectionState('error');
+                setErrorDetails(
+                  'Media decoding error for this stream. Try retrying or switching channels.'
+                );
+                cleanupHls();
+              }
               break;
             default:
               setConnectionState('error');
@@ -363,44 +409,55 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
               break;
           }
+        });
+      } else if (
+        video.canPlayType('application/vnd.apple.mpegurl') ||
+        !isLikelyHls
+      ) {
+        video.src = effectiveUrl;
+        video.load();
+        if (autoplay) {
+          video
+            .play()
+            .then(() => {
+              setConnectionTimeMs(Date.now() - connectStartRef.current);
+              setIsPlaying(true);
+              setConnectionState('playing');
+            })
+            .catch(() => {
+              setIsPlaying(false);
+              setConnectionState('paused');
+            });
+        } else {
+          setConnectionState('paused');
         }
-      });
-    } else if (
-      video.canPlayType('application/vnd.apple.mpegurl') ||
-      !isLikelyHls
-    ) {
-      video.src = streamUrl;
-      video.load();
-      if (autoplay) {
-        video
-          .play()
-          .then(() => {
-            setConnectionTimeMs(Date.now() - connectStartRef.current);
-            setIsPlaying(true);
-            setConnectionState('playing');
-          })
-          .catch(() => {
-            setIsPlaying(false);
-            setConnectionState('paused');
-          });
       } else {
-        setConnectionState('paused');
+        setConnectionState('error');
+        setErrorDetails('Unsupported video format for this browser.');
       }
-    } else {
-      setConnectionState('error');
-      setErrorDetails('Unsupported video format for this browser.');
-    }
-  }, [
-    autoplay,
-    autoplayNextOnError,
-    channel,
-    cleanupHls,
-    hasNext,
-    isMuted,
-    onNextChannel,
-    preferredQuality,
-    volume,
-  ]);
+    },
+    [
+      autoplay,
+      autoplayNextOnError,
+      channel,
+      cleanupHls,
+      hasNext,
+      onNextChannel,
+      preferredQuality,
+    ]
+  );
+
+  const initializeStream = useCallback(() => {
+    if (!channel) return;
+    const rawUrl = channel.streamUrl.trim().toLowerCase();
+    // Use relay proxy immediately for http:// streams on https:// pages to avoid Mixed Content blocks
+    const needsProxyForMixedContent =
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      rawUrl.startsWith('http://');
+    usingProxyRef.current = false;
+    loadStreamSource(needsProxyForMixedContent);
+  }, [channel, loadStreamSource]);
 
   useEffect(() => {
     initializeStream();
@@ -614,7 +671,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <video
           ref={videoRef}
           playsInline
-          crossOrigin="anonymous"
           onLoadedMetadata={() => {
             if (connectionTimeMs === null && connectStartRef.current > 0) {
               setConnectionTimeMs(Date.now() - connectStartRef.current);
@@ -645,9 +701,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           }}
           onError={() => {
             if (!hlsRef.current) {
+              if (!usingProxyRef.current && channel) {
+                usingProxyRef.current = true;
+                loadStreamSource(true);
+                return;
+              }
               setConnectionState('error');
               setErrorDetails(
-                'Stream unavailable, offline, or blocked by remote CORS policy.'
+                'Unable to reach this live broadcast. The channel stream may currently be offline or geo-restricted.'
               );
             }
           }}
@@ -710,6 +771,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
             <div>Buffer Health: <span className="text-white">{bufferHealthSec.toFixed(1)} s</span></div>
             <div>
+              Transport:{' '}
+              <span className="text-white">
+                {streamTransport === 'proxy' ? 'Stream Relay' : 'Direct'}
+              </span>
+            </div>
+            <div>
               Volume:{' '}
               <span className="text-white">
                 {isMuted ? 'Muted' : `${Math.round(volume * 100)}%`}
@@ -728,10 +795,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               {connectionState === 'connecting'
                 ? `Connecting to ${channel.name}...`
                 : connectionState === 'reconnecting'
-                ? 'Network interruption detected — attempting automatic recovery...'
+                ? isBrowserOffline
+                  ? 'Internet connection offline — waiting to reconnect...'
+                  : reconnectingHint
                 : 'Buffering live feed...'}
             </p>
           </div>
+        )}
+
+        {/* Centered Play Button when Paused (e.g. browser autoplay policy) */}
+        {connectionState === 'paused' && (
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            aria-label="Resume live playback"
+            className="absolute inset-0 m-auto flex h-16 w-16 items-center justify-center rounded-full bg-blue-600/90 text-white shadow-2xl backdrop-blur-sm transition-transform hover:scale-105 hover:bg-blue-500"
+          >
+            <Play className="ml-0.5 h-7 w-7 fill-current" />
+          </button>
         )}
 
         {/* Error Overlay with Retry */}
