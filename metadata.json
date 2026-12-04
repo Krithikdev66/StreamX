@@ -1,0 +1,6 @@
+{
+  "name": "StreamX – Your Live TV Universe",
+  "description": "A responsive IPTV streaming platform to discover live TV channels, browse categories, play HLS/M3U8 streams, parse EPG guides, and manage custom M3U playlists.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

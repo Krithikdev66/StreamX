@@ -1,0 +1,90 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  html:not(.dark) body {
+    background-color: #F6F1E3;
+    color: #1E242B;
+  }
+}
+
+/* Warm Light Cream Theme Overrides when Light Mode is active */
+html:not(.dark) .bg-slate-50 {
+  background-color: #F6F1E3 !important;
+}
+
+html:not(.dark) .bg-white {
+  background-color: #FBF8F0 !important;
+}
+
+html:not(.dark) .bg-white\/80 {
+  background-color: rgba(251, 248, 240, 0.88) !important;
+}
+
+html:not(.dark) .bg-white\/90 {
+  background-color: rgba(251, 248, 240, 0.94) !important;
+}
+
+html:not(.dark) .bg-slate-100 {
+  background-color: #EEE7D3 !important;
+}
+
+html:not(.dark) .hover\:bg-slate-50:hover {
+  background-color: #F3EDE0 !important;
+}
+
+html:not(.dark) .hover\:bg-slate-100:hover {
+  background-color: #EAE1C8 !important;
+}
+
+html:not(.dark) .focus\:bg-white:focus {
+  background-color: #FDFBF5 !important;
+}
+
+html:not(.dark) .border-slate-200 {
+  border-color: #E2D9C3 !important;
+}
+
+html:not(.dark) .border-slate-300 {
+  border-color: #D4C9AE !important;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
