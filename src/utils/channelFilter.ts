@@ -2,7 +2,7 @@ import { IPTVChannel, StandardCategory } from '../types/iptv';
 
 export interface ChannelFilterOptions {
   searchQuery?: string;
-  category?: StandardCategory | 'All';
+  category?: StandardCategory | 'Indian' | 'All';
   country?: string;
   language?: string;
   playlistId?: string;
@@ -25,7 +25,11 @@ export function filterAndSortChannels(
   const query = searchQuery.trim().toLowerCase();
 
   const filtered = channels.filter((ch) => {
-    if (category && category !== 'All' && ch.category !== category) {
+    if (category === 'Indian') {
+      if (ch.country.toLowerCase() !== 'india') {
+        return false;
+      }
+    } else if (category && category !== 'All' && ch.category !== category) {
       return false;
     }
     if (country && country !== 'All' && ch.country.toLowerCase() !== country.toLowerCase()) {

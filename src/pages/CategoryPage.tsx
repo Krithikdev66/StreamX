@@ -20,24 +20,35 @@ export const CategoryPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const initialCat = (searchParams.get('category') as StandardCategory) || 'All';
-  const [selectedCategory, setSelectedCategory] = useState<StandardCategory | 'All'>(
-    STANDARD_CATEGORIES.includes(initialCat as StandardCategory) ? initialCat : 'All'
+  type CategoryTab = StandardCategory | 'Indian' | 'All';
+  const isValidCategoryTab = (val: string | null): val is CategoryTab =>
+    val === 'Indian' ||
+    val === 'All' ||
+    (val !== null && STANDARD_CATEGORIES.includes(val as StandardCategory));
+
+  const initialParam = searchParams.get('category');
+  const [selectedCategory, setSelectedCategory] = useState<CategoryTab>(
+    isValidCategoryTab(initialParam) ? initialParam : 'All'
   );
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
-    const paramCat = searchParams.get('category') as StandardCategory;
-    if (paramCat && STANDARD_CATEGORIES.includes(paramCat)) {
-      setSelectedCategory(paramCat);
+    const paramCat = searchParams.get('category');
+    if (paramCat === 'Indian' || (paramCat && STANDARD_CATEGORIES.includes(paramCat as StandardCategory))) {
+      setSelectedCategory(paramCat as CategoryTab);
     }
   }, [searchParams]);
 
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
+    let indianCount = 0;
     for (const ch of channels) {
       map.set(ch.category, (map.get(ch.category) || 0) + 1);
+      if (ch.country.toLowerCase() === 'india') {
+        indianCount += 1;
+      }
     }
+    map.set('Indian', indianCount);
     return map;
   }, [channels]);
 
@@ -48,7 +59,7 @@ export const CategoryPage: React.FC = () => {
     });
   }, [channels, selectedCategory, searchQuery]);
 
-  const handleSelectCategory = (cat: StandardCategory | 'All') => {
+  const handleSelectCategory = (cat: CategoryTab) => {
     setSelectedCategory(cat);
     if (cat === 'All') {
       setSearchParams({});
@@ -96,6 +107,21 @@ export const CategoryPage: React.FC = () => {
           <span>All Categories</span>
           <span className="font-mono text-[11px] opacity-80">
             {channels.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSelectCategory('Indian')}
+          className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            selectedCategory === 'Indian'
+              ? 'border-blue-500 bg-blue-600 text-white'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#151923] dark:text-slate-300 dark:hover:bg-slate-800'
+          }`}
+        >
+          <span>Indian</span>
+          <span className="font-mono text-[11px] opacity-80">
+            {categoryCounts.get('Indian') || 0}
           </span>
         </button>
 

@@ -19,6 +19,7 @@ const STORAGE_KEYS = {
 export const DEFAULT_PLAYLIST_ID = 'default_admin_source';
 export const LEGACY_DENVER_URL = 'https://game.denver69.fun/Jtv/irXmNO/Playlist.m3u';
 export const IPTV_ORG_DEFAULT_URL = 'https://iptv-org.github.io/iptv/index.m3u';
+export const IPTV_ORG_INDIA_URL = 'https://iptv-org.github.io/iptv/countries/in.m3u';
 export const IPTV_ORG_KIDS_URL = 'https://iptv-org.github.io/iptv/categories/kids.m3u';
 export const IPTV_ORG_MOVIES_URL = 'https://iptv-org.github.io/iptv/categories/movies.m3u';
 
@@ -43,6 +44,7 @@ export function getAdminDefaultIptvUrls(): string[] {
     env.VITE_DEFAULT_IPTV_URL_1,
     env.VITE_DEFAULT_IPTV_URL_2,
     env.VITE_DEFAULT_IPTV_URL_3,
+    env.VITE_DEFAULT_IPTV_URL_4,
   ];
 
   const urls: string[] = [];
@@ -65,7 +67,17 @@ export function getAdminDefaultIptvUrls(): string[] {
   }
 
   if (urls.length === 0) {
-    urls.push(IPTV_ORG_DEFAULT_URL, IPTV_ORG_KIDS_URL, IPTV_ORG_MOVIES_URL);
+    urls.push(
+      IPTV_ORG_DEFAULT_URL,
+      IPTV_ORG_INDIA_URL,
+      IPTV_ORG_KIDS_URL,
+      IPTV_ORG_MOVIES_URL
+    );
+  } else if (
+    urls.some((u) => u.includes('iptv-org.github.io/iptv/')) &&
+    !urls.includes(IPTV_ORG_INDIA_URL)
+  ) {
+    urls.splice(1, 0, IPTV_ORG_INDIA_URL);
   }
 
   return urls;

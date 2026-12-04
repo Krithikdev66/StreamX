@@ -151,6 +151,7 @@ async function startServer() {
   app.get('/api/config', (_req, res) => {
     const LEGACY_URL = 'https://game.denver69.fun/Jtv/irXmNO/Playlist.m3u';
     const REPLACEMENT_URL = 'https://iptv-org.github.io/iptv/index.m3u';
+    const INDIA_URL = 'https://iptv-org.github.io/iptv/countries/in.m3u';
     const KIDS_REPLACEMENT_URL = 'https://iptv-org.github.io/iptv/categories/kids.m3u';
     const MOVIES_REPLACEMENT_URL = 'https://iptv-org.github.io/iptv/categories/movies.m3u';
 
@@ -165,6 +166,8 @@ async function startServer() {
       process.env.VITE_DEFAULT_IPTV_URL_2,
       process.env.DEFAULT_IPTV_URL_3,
       process.env.VITE_DEFAULT_IPTV_URL_3,
+      process.env.DEFAULT_IPTV_URL_4,
+      process.env.VITE_DEFAULT_IPTV_URL_4,
     ];
 
     const defaultUrls: string[] = [];
@@ -193,7 +196,17 @@ async function startServer() {
     }
 
     if (defaultUrls.length === 0) {
-      defaultUrls.push(REPLACEMENT_URL, KIDS_REPLACEMENT_URL, MOVIES_REPLACEMENT_URL);
+      defaultUrls.push(
+        REPLACEMENT_URL,
+        INDIA_URL,
+        KIDS_REPLACEMENT_URL,
+        MOVIES_REPLACEMENT_URL
+      );
+    } else if (
+      defaultUrls.some((u) => u.includes('iptv-org.github.io/iptv/')) &&
+      !defaultUrls.includes(INDIA_URL)
+    ) {
+      defaultUrls.splice(1, 0, INDIA_URL);
     }
 
     const rawDirectoryUrl =

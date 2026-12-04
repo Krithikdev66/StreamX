@@ -149,6 +149,24 @@ interface IPTVContextValue {
 
 const IPTVContext = createContext<IPTVContextValue | null>(null);
 
+function getDefaultPlaylistId(url: string, idx: number): string {
+  if (idx === 0) return DEFAULT_PLAYLIST_ID;
+  if (url.includes('/countries/in.m3u')) return `${DEFAULT_PLAYLIST_ID}_india`;
+  if (url.includes('/categories/kids.m3u')) return `${DEFAULT_PLAYLIST_ID}_2`;
+  if (url.includes('/categories/movies.m3u')) return `${DEFAULT_PLAYLIST_ID}_3`;
+  return `${DEFAULT_PLAYLIST_ID}_${idx + 1}`;
+}
+
+function getFriendlyDefaultTitle(url: string, idx: number, total: number): string {
+  if (url.includes('/countries/in.m3u')) return 'Indian Live TV';
+  if (url.includes('/categories/kids.m3u')) return 'Kids & Disney Channels';
+  if (url.includes('/categories/movies.m3u')) return 'Movies & Cinema';
+  if (url.includes('iptv-org.github.io/iptv/index.m3u')) {
+    return total === 1 ? 'Default IPTV Source (Global)' : 'Global Live TV';
+  }
+  return total === 1 ? 'Default IPTV Source' : `Default IPTV Source ${idx + 1}`;
+}
+
 export const IPTVProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -172,28 +190,8 @@ export const IPTVProvider: React.FC<{ children: React.ReactNode }> = ({
         ];
       }
 
-      const getFriendlyDefaultTitle = (
-        url: string,
-        idx: number,
-        total: number
-      ) => {
-        if (url.includes('/categories/kids.m3u'))
-          return 'Kids & Disney Channels (Default 2)';
-        if (url.includes('/categories/movies.m3u'))
-          return 'Movies & Cinema (Default 3)';
-        if (url.includes('iptv-org.github.io/iptv/index.m3u')) {
-          return total === 1
-            ? 'Default IPTV Source (Global)'
-            : 'Global Live TV (Default 1)';
-        }
-        return total === 1
-          ? 'Default IPTV Source'
-          : `Default IPTV Source ${idx + 1}`;
-      };
-
       return adminDefaultUrls.map((url, idx) => {
-        const id =
-          idx === 0 ? DEFAULT_PLAYLIST_ID : `${DEFAULT_PLAYLIST_ID}_${idx + 1}`;
+        const id = getDefaultPlaylistId(url, idx);
         const cached = loadCachedChannels(id);
         return {
           id,
@@ -251,7 +249,7 @@ export const IPTVProvider: React.FC<{ children: React.ReactNode }> = ({
       initial[DEFAULT_PLAYLIST_ID] = defaultCached;
     }
     for (let idx = 1; idx < adminDefaultUrls.length; idx++) {
-      const id = `${DEFAULT_PLAYLIST_ID}_${idx + 1}`;
+      const id = getDefaultPlaylistId(adminDefaultUrls[idx], idx);
       const c = loadCachedChannels(id);
       if (c) initial[id] = c;
     }
@@ -525,17 +523,11 @@ export const IPTVProvider: React.FC<{ children: React.ReactNode }> = ({
       if (isMounted && resolvedDefaultUrls.length > adminDefaultUrls.length) {
         setDefaultPlaylists(
           resolvedDefaultUrls.map((url, idx) => {
-            const id =
-              idx === 0
-                ? DEFAULT_PLAYLIST_ID
-                : `${DEFAULT_PLAYLIST_ID}_${idx + 1}`;
+            const id = getDefaultPlaylistId(url, idx);
             const cached = loadCachedChannels(id);
             return {
               id,
-              name:
-                resolvedDefaultUrls.length === 1
-                  ? 'Default IPTV Source'
-                  : `Default IPTV Source ${idx + 1}`,
+              name: getFriendlyDefaultTitle(url, idx, resolvedDefaultUrls.length),
               type: 'default',
               url,
               channelCount: cached ? cached.length : 0,
@@ -612,17 +604,12 @@ export const IPTVProvider: React.FC<{ children: React.ReactNode }> = ({
       try {
         for (let idx = 0; idx < resolvedDefaultUrls.length; idx++) {
           const url = resolvedDefaultUrls[idx];
-          const id =
-            idx === 0
-              ? DEFAULT_PLAYLIST_ID
-              : `${DEFAULT_PLAYLIST_ID}_${idx + 1}`;
-          const name = url.includes('/categories/kids.m3u')
-            ? 'Kids & Disney Channels (Default 2)'
-            : url.includes('/categories/movies.m3u')
-            ? 'Movies & Cinema (Default 3)'
-            : resolvedDefaultUrls.length === 1
-            ? 'Default IPTV Source (Global)'
-            : `Global Live TV (Default ${idx + 1})`;
+          const id = getDefaultPlaylistId(url, idx);
+          const name = getFriendlyDefaultTitle(
+            url,
+            idx,
+            resolvedDefaultUrls.length
+          );
           try {
             const res = await fetchAndParsePlaylist(
               {

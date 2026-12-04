@@ -25,10 +25,11 @@ import { ChannelCard } from '../components/ChannelCard';
 import { extractMultipleHttpUrls } from '../utils/m3uParser';
 
 const POPULAR_CATEGORIES: {
-  name: StandardCategory;
+  name: StandardCategory | 'Indian';
   description: string;
   icon: React.ElementType;
 }[] = [
+  { name: 'Indian', description: 'Hindi, Tamil, Telugu, Malayalam & regional live TV', icon: Globe2 },
   { name: 'Sports', description: 'Live matches, leagues & tournaments', icon: Trophy },
   { name: 'News', description: '24/7 global & financial journalism', icon: Newspaper },
   { name: 'Entertainment', description: 'Prime time shows, variety & series', icon: Sparkles },
@@ -100,9 +101,14 @@ export const HomePage: React.FC = () => {
 
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
+    let indianCount = 0;
     for (const ch of playableChannels) {
       map.set(ch.category, (map.get(ch.category) || 0) + 1);
+      if (ch.country.toLowerCase() === 'india') {
+        indianCount += 1;
+      }
     }
+    map.set('Indian', indianCount);
     return map;
   }, [playableChannels]);
 

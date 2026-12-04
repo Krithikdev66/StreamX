@@ -28,7 +28,7 @@ export const LiveTVPage: React.FC = () => {
 
   const navigate = useNavigate();
   const [sidebarSearch, setSidebarSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<StandardCategory | 'All'>('All');
+  const [selectedCategory, setSelectedCategory] = useState<StandardCategory | 'Indian' | 'All'>('All');
 
   const filteredChannels = useMemo(() => {
     return filterAndSortChannels(channels, {
@@ -143,7 +143,7 @@ export const LiveTVPage: React.FC = () => {
 
             {/* Category filter tabs */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {(['All', ...STANDARD_CATEGORIES] as const).map((cat) => (
+              {(['All', 'Indian', ...STANDARD_CATEGORIES] as const).map((cat) => (
                 <button
                   key={cat}
                   type="button"
